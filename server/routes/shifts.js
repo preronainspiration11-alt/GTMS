@@ -3,6 +3,7 @@ const { q } = require("../db");
 const { saveDataUrl } = require("../lib/images");
 const { ROUTE } = require("../lib/route");
 const { emailShiftReport, loadShiftDetail } = require("../jobs");
+const { buildReportPage } = require("../lib/report");
 const router = express.Router();
 
 const baseUrl = (req) => `${req.protocol}://${req.get("host")}`;
@@ -26,7 +27,7 @@ router.get("/", async (req, res, next) => {
         (SELECT COUNT(*) FROM observations WHERE shift_id=s.id) AS obs
       FROM shifts s ${where} ORDER BY ended_at DESC`, args);
     res.json(rows.map((r) => ({
-      id: r.id, guard: r.guard_name, faceImg: r.face_img,
+      id: r.id, guard: r.guard_name, guardId: r.guard_id, faceImg: r.face_img,
       startedAt: r.started_at, endedAt: r.ended_at,
       scannedCount: r.scanned, obsCount: r.obs, total: ROUTE.length,
     })));
@@ -41,15 +42,15 @@ router.get("/:id", async (req, res, next) => {
   } catch (e) { next(e); }
 });
 
-// start a patrol — guard face verification (requirement 3)
+// start a patrol — guard identification: name, ID and face photo (requirement 3)
 router.post("/", async (req, res, next) => {
   try {
-    const { guardName, faceImg } = req.body || {};
+    const { guardName, guardId, faceImg } = req.body || {};
     if (!guardName || !guardName.trim()) return res.status(400).json({ error: "guardName is required" });
     await q("UPDATE shifts SET status='ended', ended_at=$1 WHERE status='active'", [Date.now()]);
     const { rows } = await q(
-      "INSERT INTO shifts (guard_name, face_img, started_at, status) VALUES ($1,$2,$3,'active') RETURNING id",
-      [guardName.trim(), saveDataUrl(faceImg), Date.now()]
+      "INSERT INTO shifts (guard_name, guard_id, face_img, started_at, status) VALUES ($1,$2,$3,$4,'active') RETURNING id",
+      [guardName.trim(), (guardId || "").trim() || null, saveDataUrl(faceImg), Date.now()]
     );
     res.status(201).json(await loadShiftDetail(rows[0].id));
   } catch (e) { next(e); }
@@ -81,6 +82,16 @@ router.post("/:id/end", async (req, res, next) => {
 router.post("/:id/email", async (req, res, next) => {
   try {
     res.json(await emailShiftReport(req.params.id, { baseUrl: baseUrl(req), kind: "manual" }));
+  } catch (e) { next(e); }
+});
+
+// full printable report (HTML with guard photo + observation photos) — the
+// client opens it in a new tab and saves as PDF.
+router.get("/:id/report", async (req, res, next) => {
+  try {
+    const shift = await loadShiftDetail(req.params.id);
+    if (!shift) return res.status(404).json({ error: "Not found" });
+    res.json({ html: buildReportPage(shift) });
   } catch (e) { next(e); }
 });
 

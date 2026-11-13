@@ -49,6 +49,9 @@ async function init() {
     );
   `);
 
+  // migration: separate guard ID column (added in v1.3)
+  await q("ALTER TABLE shifts ADD COLUMN IF NOT EXISTS guard_id TEXT");
+
   // reference data
   // Sync the checkpoint list to the current route: add new areas (e.g. the
   // segregated shop floor), refresh names/order, and drop retired points.

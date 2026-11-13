@@ -11,7 +11,7 @@ async function loadShiftDetail(id) {
   const observations = (await q("SELECT * FROM observations WHERE shift_id=$1 ORDER BY created_at", [id])).rows
     .map((o) => ({ id: o.id, checkpoint: o.checkpoint_code, category: o.category, dept: o.dept, remarks: o.remarks, photo: o.photo, status: o.status, ts: o.created_at }));
   return {
-    id: row.id, guard: row.guard_name, faceImg: row.face_img,
+    id: row.id, guard: row.guard_name, guardId: row.guard_id, faceImg: row.face_img,
     startedAt: row.started_at, endedAt: row.ended_at, status: row.status,
     scans, observations,
   };

@@ -142,7 +142,7 @@ function tabIcon(id) {
 }
 function renderTabbar() {
   const guard = [["home", "Home"], ["patrol", "Patrol"], ["alerts", "Alerts"], ["reports", "Reports"], ["more", "More"]];
-  const admin = [["dashboard", "Reports"], ["alerts", "Alerts"], ["more", "Setup"]];
+  const admin = [["dashboard", "Reports"], ["patrol", "Patrol"], ["alerts", "Alerts"], ["more", "Setup"]];
   const tabs = APP.role === "admin" ? admin : guard;
   $("#tabbar").style.gridTemplateColumns = `repeat(${tabs.length},1fr)`;
   $("#tabbar").innerHTML = tabs.map(([id, label]) =>
@@ -159,7 +159,7 @@ async function render() {
   try {
     if (APP.tab === "dashboard") return await renderDashboard();
     if (APP.tab === "home") return await renderHome();
-    if (APP.tab === "patrol") return renderPatrol();
+    if (APP.tab === "patrol") { if (APP.shift === null || APP.shift === undefined) { try { await loadActive(); } catch (e) {} } return renderPatrol(); }
     if (APP.tab === "alerts") return renderAlerts();
     if (APP.tab === "reports") return renderReports();
     if (APP.tab === "more") return renderMore();
@@ -234,7 +234,8 @@ const empty = (m) => `<div class="empty"><svg viewBox="0 0 24 24" fill="none" st
 function startFlow() {
   sheet(`<div class="sh"><h2>Verify guard on duty</h2><button class="x" onclick="closeSheet()">✕</button></div>
     <div class="sb">
-      <div class="field"><label class="fld">Guard name / ID</label><input id="gn" placeholder="e.g. R. Sharma · SG-114"></div>
+      <div class="field"><label class="fld">Guard name</label><input id="gn" placeholder="e.g. R. Sharma"></div>
+      <div class="field"><label class="fld">Guard ID</label><input id="gid" placeholder="e.g. SG-114"></div>
       <label class="fld">Face verification <span class="faint">— prevents proxy attendance</span></label>
       <div class="cam" id="fcam"><video id="fvid" playsinline muted></video><div class="ret"></div><div class="hint">Center your face in the frame</div></div>
       <div class="row" style="margin-top:8px;justify-content:flex-end"><button class="btn ghost sm" id="fflip"><svg viewBox="0 0 24 24" width="15" fill="none" stroke="currentColor" stroke-width="2"><path d="M3 7h13l-2-2M3 7l2 2M21 17H8l2 2M21 17l-2-2"/></svg>Flip camera</button></div>
@@ -250,11 +251,14 @@ function startFlow() {
   $("#fcap").onclick = () => { img = cam ? grab(v, 360) : manualFace($("#gn").value || "Guard"); stopCam(); $("#fcam").innerHTML = `<img class="shot" src="${img}">`; $("#ftag").innerHTML = `<span class="chip g">✓ Face captured &amp; time-stamped</span>`; $("#fcap").style.display = "none"; $("#fstart").style.display = "inline-flex"; };
   $("#fstart").onclick = async (e) => {
     const n = ($("#gn").value || "").trim();
-    if (!n) { toast("Name required", "Enter a guard name or ID", "r"); $("#gn").focus(); return; }
+    const gid = ($("#gid").value || "").trim();
+    if (!n) { toast("Name required", "Enter the guard's name", "r"); $("#gn").focus(); return; }
+    if (!gid) { toast("Guard ID required", "Enter the guard's ID", "r"); $("#gid").focus(); return; }
+    if (!img) { toast("Photo required", "Capture the guard's face first", "r"); return; }
     busy(e.target, true);
     try {
-      APP.shift = await api("/shifts", { method: "POST", body: JSON.stringify({ guardName: n, faceImg: img }) });
-      closeSheet(); toast("Guard verified", "Patrol started for " + gname(n), "g"); setTab("patrol");
+      APP.shift = await api("/shifts", { method: "POST", body: JSON.stringify({ guardName: n, guardId: gid, faceImg: img }) });
+      closeSheet(); toast("Guard verified", "Patrol started for " + n, "g"); setTab("patrol");
     } catch (err) { busy(e.target, false); toast("Could not start", err.message, "r"); }
   };
 }
@@ -508,17 +512,18 @@ function renderReportDetail() {
   const dur = Math.max(1, Math.round((s.endedAt - s.startedAt) / 60000));
   $("#body").innerHTML = `
     <div class="card">
-      <div class="row"><img class="avatar" src="${s.faceImg}"><div class="li-body"><div class="li-t">${esc(s.guard)}</div><div class="li-s">${fmtHM(new Date(s.startedAt))}–${fmtHM(new Date(s.endedAt))} · ${dur} min</div></div></div>
+      <div class="row"><img class="avatar" src="${s.faceImg}"><div class="li-body"><div class="li-t">${esc(gname(s.guard))}</div><div class="li-s">ID: ${esc(s.guardId || "—")} · ${fmtHM(new Date(s.startedAt))}–${fmtHM(new Date(s.endedAt))} · ${dur} min</div></div></div>
       <div class="row" style="gap:10px;margin-top:14px">
         <div class="card tight" style="flex:1;margin:0;box-shadow:none;background:var(--screen)"><div class="stat"><span class="n g">${s.scans.length}</span><span class="l">Covered</span></div></div>
         <div class="card tight" style="flex:1;margin:0;box-shadow:none;background:var(--screen)"><div class="stat"><span class="n ${missed.length ? "a" : "g"}">${missed.length}</span><span class="l">Not covered</span></div></div>
         <div class="card tight" style="flex:1;margin:0;box-shadow:none;background:var(--screen)"><div class="stat"><span class="n r">${obs.length}</span><span class="l">Alerts</span></div></div>
       </div>
     </div>
-    <div class="row" style="gap:10px;margin-bottom:14px">
+    <div class="row" style="gap:10px;margin-bottom:10px">
       <button class="btn line" style="flex:1" onclick="exportReportExcel()"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><path d="M14 2v6h6M9 13l3 3M12 13l-3 3"/></svg>Excel</button>
       <button class="btn amber" style="flex:1" onclick="emailReport(${s.id})"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="2" y="4" width="20" height="16" rx="2"/><path d="m22 7-10 6L2 7"/></svg>Email</button>
     </div>
+    <button class="btn primary block" style="margin-bottom:14px" onclick="openFullReport(${s.id})"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><path d="M14 2v6h6M8 11h2M8 15h8M12 11h4"/></svg>Full report with photos (PDF)</button>
     ${missed.length ? `<div class="sec-title">Not covered</div><div class="card"><div class="row" style="flex-wrap:wrap;gap:8px">${missed.map((m) => `<span class="chip a">${esc(m.name)}</span>`).join("")}</div></div>` : ""}
     <div class="sec-title">Checkpoint log</div>
     <div class="card">${ROUTE.map((c) => { const r = s.scans.find((x) => x.code === c.code); return `<div class="cp ${r ? "done" : ""}"><span class="idx">${c.seq}</span><span class="pin">${r ? ck : `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor"><circle cx="12" cy="12" r="4"/></svg>`}</span><div class="li-body"><div class="nm">${esc(c.name)}</div></div><span class="rt">${r ? `<span class="chip g">${fmtTime(new Date(r.ts))}</span>` : `<span class="chip a">Missed</span>`}</span></div>`; }).join("")}</div>
@@ -536,30 +541,31 @@ function exportReportExcel() {
   const summary = [
     ["GTMS — Guard Patrol Report"],
     [],
-    ["Guard on duty", s.guard],
+    ["Guard name", gname(s.guard)],
+    ["Guard ID", s.guardId || ""],
     ["Date", fmtDate(new Date(s.startedAt))],
-    ["Start time", fmtHM(new Date(s.startedAt))],
-    ["End time", s.endedAt ? fmtHM(new Date(s.endedAt)) : "—"],
+    ["Start time", fmtTime(new Date(s.startedAt))],
+    ["End time", s.endedAt ? fmtTime(new Date(s.endedAt)) : "—"],
     ["Duration (min)", dur],
     ["Checkpoints covered", `${s.scans.length} of ${ROUTE.length}`],
     ["Not covered", ROUTE.length - s.scans.length],
     ["Observations", s.observations.length],
     ["Report recipient", APP.settings.managerEmail || ""],
   ];
-  const cpRows = [["#", "Location", "Code", "Department", "Scanned at", "Status"]].concat(
+  const cpRows = [["#", "Area / Location", "Code", "Department", "Patrolled date", "Patrolled time", "Status"]].concat(
     ROUTE.map((c) => {
       const ts = scanned.get(c.code);
-      return [c.seq, c.name, c.code, c.dept, ts ? `${fmtDate(new Date(ts))} ${fmtTime(new Date(ts))}` : "", ts ? "Scanned" : "Missed"];
+      return [c.seq, c.name, c.code, c.dept, ts ? fmtDate(new Date(ts)) : "", ts ? fmtTime(new Date(ts)) : "", ts ? "Scanned" : "Missed"];
     })
   );
-  const obsRows = [["Location", "Category", "Department", "Remarks", "Status", "Logged at"]].concat(
-    s.observations.map((o) => [cp(o.checkpoint)?.name || o.checkpoint, o.category, o.dept, o.remarks, o.status, `${fmtDate(new Date(o.ts))} ${fmtTime(new Date(o.ts))}`])
+  const obsRows = [["#", "Location", "Category", "Department", "Remarks", "Status", "Logged date", "Logged time", "Photo captured"]].concat(
+    s.observations.map((o, i) => [i + 1, cp(o.checkpoint)?.name || o.checkpoint, o.category, o.dept, o.remarks, o.status, fmtDate(new Date(o.ts)), fmtTime(new Date(o.ts)), o.photo ? "Yes" : "No"])
   );
 
   const wb = XLSX.utils.book_new();
   const sh1 = XLSX.utils.aoa_to_sheet(summary); sh1["!cols"] = [{ wch: 22 }, { wch: 40 }];
-  const sh2 = XLSX.utils.aoa_to_sheet(cpRows); sh2["!cols"] = [{ wch: 4 }, { wch: 34 }, { wch: 8 }, { wch: 22 }, { wch: 20 }, { wch: 10 }];
-  const sh3 = XLSX.utils.aoa_to_sheet(obsRows); sh3["!cols"] = [{ wch: 30 }, { wch: 22 }, { wch: 20 }, { wch: 46 }, { wch: 14 }, { wch: 20 }];
+  const sh2 = XLSX.utils.aoa_to_sheet(cpRows); sh2["!cols"] = [{ wch: 4 }, { wch: 34 }, { wch: 8 }, { wch: 22 }, { wch: 16 }, { wch: 14 }, { wch: 10 }];
+  const sh3 = XLSX.utils.aoa_to_sheet(obsRows); sh3["!cols"] = [{ wch: 4 }, { wch: 30 }, { wch: 22 }, { wch: 20 }, { wch: 46 }, { wch: 12 }, { wch: 16 }, { wch: 14 }, { wch: 14 }];
   XLSX.utils.book_append_sheet(wb, sh1, "Summary");
   XLSX.utils.book_append_sheet(wb, sh2, "Checkpoints");
   XLSX.utils.book_append_sheet(wb, sh3, "Observations");
@@ -567,6 +573,21 @@ function exportReportExcel() {
   const fname = `GTMS-Report-${fmtDate(new Date(s.startedAt)).replace(/ /g, "-")}-${gname(s.guard).replace(/[^a-z0-9]+/gi, "")}.xlsx`;
   XLSX.writeFile(wb, fname);
   toast("Excel exported", fname, "g");
+}
+// Full printable report (guard photo + observation photos) — opens in a new tab
+// to save as PDF.
+async function openFullReport(id) {
+  try {
+    const { html } = await api(`/shifts/${id}/report`);
+    const blob = new Blob([html], { type: "text/html" });
+    const url = URL.createObjectURL(blob);
+    const w = window.open(url, "_blank");
+    if (!w) { // popup blocked — download instead
+      const a = document.createElement("a"); a.href = url; a.download = `GTMS-Report-${id}.html`; a.click();
+      toast("Report downloaded", "Open it and use Print → Save as PDF", "g");
+    }
+    setTimeout(() => URL.revokeObjectURL(url), 60000);
+  } catch (e) { toast("Could not open report", e.message, "r"); }
 }
 function backReports() { APP.reportData = null; if (APP.role === "admin") renderDashboard(); else renderReports(); }
 function emailReport(id) {
