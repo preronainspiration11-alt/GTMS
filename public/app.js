@@ -63,6 +63,19 @@ const esc = (s) => (s || "").replace(/[&<>"]/g, (m) => ({ "&": "&amp;", "<": "&l
 const gname = (g) => (g || "").split("·")[0].trim();
 const ck = `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor"><path d="M20 6 9 17l-5-5"/></svg>`;
 
+/* Brand mark: a shield with a radar-scan sweep — security + patrolling. */
+function logoSvg(size = 64) {
+  return `<svg width="${size}" height="${size}" viewBox="0 0 64 64" fill="none" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="GTMS" style="display:inline-block;vertical-align:middle">
+    <defs><linearGradient id="gtmsLg" x1="0" y1="0" x2="64" y2="64" gradientUnits="userSpaceOnUse"><stop stop-color="#16a06a"/><stop offset="1" stop-color="#0b5f43"/></linearGradient></defs>
+    <rect width="64" height="64" rx="18" fill="url(#gtmsLg)"/>
+    <path d="M32 11l15 5.2v12.3C47 40 40 48 32 51.5 24 48 17 40 17 28.5V16.2L32 11z" fill="none" stroke="#eafff5" stroke-width="2.3" stroke-linejoin="round" opacity=".5"/>
+    <circle cx="32" cy="30.5" r="14" fill="none" stroke="#bff3dc" stroke-width="1.5" opacity=".4"/>
+    <circle cx="32" cy="30.5" r="8.4" fill="none" stroke="#bff3dc" stroke-width="1.9" opacity=".75"/>
+    <path d="M32 30.5 L42.2 23" stroke="#eafff5" stroke-width="2.6" stroke-linecap="round"/>
+    <circle cx="32" cy="30.5" r="3.3" fill="#eafff5"/>
+  </svg>`;
+}
+
 function toast(title, sub, kind) {
   const icons = { g: '<path d="M20 6 9 17l-5-5"/>', r: '<path d="M12 8v5M12 16h.01"/>', b: '<path d="M12 8v5M12 16h.01"/>', a: '<path d="M12 8v5M12 16h.01"/>' };
   const t = el("div", "toast " + (kind || "g"), `<span class="ic"><svg viewBox="0 0 24 24" fill="none">${icons[kind || "g"]}</svg></span><div><b>${esc(title)}</b>${sub ? `<span class="tt">${esc(sub)}</span>` : ""}</div>`);
@@ -108,7 +121,7 @@ function renderLogin(err) {
   $("#body").innerHTML = `
     <div style="max-width:340px;margin:7vh auto 0">
       <div class="card">
-        <div style="text-align:center;margin-bottom:6px"><div style="width:58px;height:58px;border-radius:17px;background:var(--primary-t);display:inline-grid;place-items:center;color:var(--primary);font-weight:800;font-size:22px">GT</div></div>
+        <div style="text-align:center;margin-bottom:6px">${logoSvg(64)}</div>
         <div class="li-t" style="text-align:center;font-size:19px">Sign in</div>
         <div class="li-s" style="text-align:center;margin-bottom:16px">Security personnel &amp; administrators</div>
         <div class="field"><label class="fld">Username</label><input id="lu" autocomplete="username" placeholder="admin or guard"></div>
@@ -140,7 +153,7 @@ function showApp() {
   APP.dash.month = now.toISOString().slice(0, 7);
   APP.dash.to = now.toISOString().slice(0, 10);
   APP.dash.from = new Date(now.getTime() - 6 * 864e5).toISOString().slice(0, 10);
-  APP.tab = APP.role === "admin" ? "dashboard" : "home";
+  APP.tab = APP.role === "admin" ? "dashboard" : "patrol";
   APP.moreSub = null; APP.reportData = null;
   renderTabbar(); render();
 }
@@ -158,8 +171,8 @@ function tabIcon(id) {
   return `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round">${I[id] || ""}</svg>`;
 }
 function renderTabbar() {
-  const guard = [["home", "Home"], ["patrol", "Patrol"], ["alerts", "Alerts"], ["reports", "Reports"], ["more", "More"]];
-  const admin = [["dashboard", "Reports"], ["patrol", "Patrol"], ["alerts", "Alerts"], ["more", "Setup"]];
+  const guard = [["patrol", "Patrol"], ["alerts", "Alerts"], ["more", "More"]];
+  const admin = [["dashboard", "Dashboard"], ["reports", "Reports"], ["alerts", "Alerts"], ["patrol", "Patrol"], ["more", "Setup"]];
   const tabs = APP.role === "admin" ? admin : guard;
   $("#tabbar").style.gridTemplateColumns = `repeat(${tabs.length},1fr)`;
   $("#tabbar").innerHTML = tabs.map(([id, label]) =>
@@ -174,11 +187,12 @@ $("#tabbar").addEventListener("click", (e) => { const b = e.target.closest(".tab
 async function render() {
   refreshBadges();
   try {
-    if (APP.tab === "dashboard") return await renderDashboard();
+    if (APP.role !== "admin" && (APP.tab === "dashboard" || APP.tab === "reports" || APP.tab === "home")) APP.tab = "patrol";
+    if (APP.tab === "dashboard") return await renderAdminHome();
+    if (APP.tab === "reports") return await renderDashboard();
     if (APP.tab === "home") return await renderHome();
     if (APP.tab === "patrol") { if (APP.shift === null || APP.shift === undefined) { try { await loadActive(); } catch (e) {} } return renderPatrol(); }
     if (APP.tab === "alerts") return renderAlerts();
-    if (APP.tab === "reports") return renderReports();
     if (APP.tab === "more") return renderMore();
   } catch (e) { toast("Something went wrong", e.message, "r"); }
 }
@@ -438,9 +452,9 @@ function endPatrol(early) {
     try {
       await api(`/shifts/${s.id}/end`, { method: "POST", body: JSON.stringify({ early: !!early }) });
       const id = s.id; APP.shift = null; clearActiveId(); closeSheet();
-      await loadShifts();
-      toast("Patrol closed", "Report scheduled to " + APP.settings.managerEmail + " at " + APP.settings.reportTime, "g");
-      openReport(id);
+      toast("Patrol closed", "Report sent to the Security Manager", "g");
+      if (APP.role === "admin") { await loadShifts(); openReport(id); }
+      else setTab("patrol");
     } catch (e) { busy(btn, false); toast("Could not close", e.message, "r"); }
   };
   if (early && done < ROUTE.length) {
@@ -518,13 +532,14 @@ async function renderReports() {
   scrollTop();
 }
 async function openReport(id) {
-  APP.tab = APP.role === "admin" ? "dashboard" : "reports";
+  if (APP.role !== "admin") return; // guards cannot view reports
+  APP.tab = "reports";
   $$(".tab").forEach((b) => b.classList.toggle("on", b.dataset.tab === APP.tab));
   try { APP.reportData = await api(`/shifts/${id}`); renderReportDetail(); }
   catch (e) { toast("Could not load report", e.message, "r"); }
 }
 function renderReportDetail() {
-  const s = APP.reportData; if (!s) { return renderReports(); }
+  const s = APP.reportData; if (!s) { return renderDashboard(); }
   appbar("Patrol report", fmtDate(new Date(s.startedAt)), { back: "backReports()" });
   const obs = s.observations, missed = ROUTE.filter((c) => !s.scans.find((x) => x.code === c.code));
   const dur = Math.max(1, Math.round((s.endedAt - s.startedAt) / 60000));
@@ -607,7 +622,7 @@ async function openFullReport(id) {
     setTimeout(() => URL.revokeObjectURL(url), 60000);
   } catch (e) { toast("Could not open report", e.message, "r"); }
 }
-function backReports() { APP.reportData = null; if (APP.role === "admin") renderDashboard(); else renderReports(); }
+function backReports() { APP.reportData = null; renderDashboard(); }
 function emailReport(id) {
   const s = APP.reportData; if (!s || s.id !== id) return;
   const obs = s.observations, missed = ROUTE.filter((c) => !s.scans.find((x) => x.code === c.code));
@@ -639,7 +654,81 @@ function emailReport(id) {
   };
 }
 
-/* ---------- ADMIN DASHBOARD ---------- */
+/* ---------- ADMIN DASHBOARD (overview) ---------- */
+async function renderAdminHome() {
+  appbar("Dashboard", APP.user ? APP.user.name : "Administrator", {
+    right: `<button class="back" onclick="logout()" title="Sign out"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4"/><path d="M16 17l5-5-5-5M21 12H9"/></svg></button>`,
+  });
+  $("#body").innerHTML = `<div class="card">${empty("Loading overview…")}</div>`;
+
+  const now = new Date();
+  const startToday = new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime();
+  const weekAgo = startToday - 6 * 864e5;
+  let list = [], obs = [], active = [];
+  try {
+    [list, obs, active] = await Promise.all([
+      api(`/shifts?from=${startToday - 29 * 864e5}`),
+      api(`/observations`),
+      api(`/shifts?status=active`),
+    ]);
+  } catch (e) { $("#body").innerHTML = `<div class="card">${empty("Could not load dashboard: " + esc(e.message))}</div>`; return; }
+
+  const today = list.filter((s) => s.startedAt >= startToday);
+  const week = list.filter((s) => s.startedAt >= weekAgo);
+  const openObs = obs.filter((o) => o.status !== "Resolved");
+  const avgWeek = week.length ? Math.round(week.reduce((a, s) => a + s.scannedCount / ROUTE.length, 0) / week.length * 100) : 0;
+
+  // 7-day activity
+  const days = [];
+  for (let i = 6; i >= 0; i--) { const d = new Date(startToday - i * 864e5); days.push({ d, n: list.filter((s) => s.startedAt >= d.getTime() && s.startedAt < d.getTime() + 864e5).length }); }
+  const maxN = Math.max(1, ...days.map((x) => x.n));
+  const bars = days.map((x) => `<div style="flex:1;display:flex;flex-direction:column;align-items:center;gap:6px">
+      <div style="width:100%;display:flex;align-items:flex-end;height:90px"><div title="${x.n}" style="width:68%;margin:0 auto;border-radius:6px 6px 0 0;background:linear-gradient(180deg,#19a06d,#0f7a57);height:${Math.round((x.n / maxN) * 90) || 3}px"></div></div>
+      <div class="faint" style="font-size:10px">${x.d.toLocaleDateString(undefined, { weekday: "short" })[0]}</div>
+      <div class="mono" style="font-size:11px;font-weight:600">${x.n}</div></div>`).join("");
+
+  // observations by department (open)
+  const byDept = {};
+  openObs.forEach((o) => { byDept[o.dept] = (byDept[o.dept] || 0) + 1; });
+  const deptList = Object.entries(byDept).sort((a, b) => b[1] - a[1]).slice(0, 6);
+  const maxD = Math.max(1, ...deptList.map((x) => x[1]));
+
+  $("#body").innerHTML = `
+    <div class="ring-card" style="align-items:center">
+      <div class="row" style="gap:14px;align-items:center">
+        ${logoSvg(52)}
+        <div><div style="font-family:var(--disp);font-weight:700;font-size:20px">GTMS Control</div>
+        <div style="opacity:.85;font-size:12.5px">${now.toLocaleDateString(undefined, { weekday: "long", day: "numeric", month: "long" })}</div></div>
+      </div>
+    </div>
+
+    <div class="row" style="gap:10px;margin-bottom:10px">
+      <div class="card tight" style="flex:1;margin:0"><div class="stat"><span class="n g">${today.length}</span><span class="l">Patrols today</span></div></div>
+      <div class="card tight" style="flex:1;margin:0"><div class="stat"><span class="n">${week.length}</span><span class="l">This week</span></div></div>
+    </div>
+    <div class="row" style="gap:10px;margin-bottom:4px">
+      <div class="card tight" style="flex:1;margin:0"><div class="stat"><span class="n r">${openObs.length}</span><span class="l">Open alerts</span></div></div>
+      <div class="card tight" style="flex:1;margin:0"><div class="stat"><span class="n ${avgWeek < 80 ? "a" : "g"}">${avgWeek}%</span><span class="l">Avg coverage</span></div></div>
+    </div>
+
+    ${active.length ? `<div class="sec-title">On patrol now (${active.length})</div>
+      <div class="card">${active.map((s) => `<div class="listitem"><div class="pin next" style="width:34px;height:34px;border-radius:50%"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="4"/></svg></div><div class="li-body"><div class="li-t" style="font-size:14px">${esc(gname(s.guard))}</div><div class="li-s">ID ${esc(s.guardId || "—")} · started ${fmtHM(new Date(s.startedAt))} · ${s.scannedCount}/${ROUTE.length}</div></div><span class="chip g">Live</span></div>`).join("")}</div>` : ""}
+
+    <div class="sec-title">Patrols · last 7 days</div>
+    <div class="card"><div class="row" style="align-items:flex-end;gap:4px">${bars}</div></div>
+
+    <div class="sec-title">Open alerts by department</div>
+    <div class="card">${deptList.length ? deptList.map(([d, n]) => `
+      <div style="margin-bottom:10px"><div class="row" style="justify-content:space-between;margin-bottom:4px"><span style="font-size:13px">${esc(d)}</span><span class="mono faint" style="font-size:12px">${n}</span></div>
+      <div style="height:8px;background:var(--line);border-radius:6px;overflow:hidden"><div style="height:100%;width:${Math.round((n / maxD) * 100)}%;background:linear-gradient(90deg,#dd5468,#d6455a)"></div></div></div>`).join("") : empty("No open alerts.")}</div>
+
+    <div class="sec-title">Recent patrols</div>
+    <div class="card">${list.length ? list.slice(0, 5).map((s) => `<div class="listitem" onclick="openReport(${s.id})"><div class="pin done" style="width:34px;height:34px;border-radius:50%">${ck}</div><div class="li-body"><div class="li-t" style="font-size:14px">${esc(gname(s.guard))}</div><div class="li-s">${fmtDT(new Date(s.startedAt))} · ${s.scannedCount}/${ROUTE.length} · ${s.obsCount} alerts</div></div><span class="chip">Report</span></div>`).join("") : empty("No patrols yet.")}</div>
+    <div style="height:8px"></div>`;
+  scrollTop();
+}
+
+/* ---------- ADMIN REPORTS (filtered list + export) ---------- */
 function dashRange() {
   if (APP.dash.mode === "daily") {
     const from = new Date(APP.dash.date + "T00:00:00").getTime();
@@ -656,7 +745,7 @@ function dashRange() {
 function setDash(mode) { APP.dash.mode = mode; renderDashboard(); }
 async function renderDashboard() {
   await loadObs();
-  appbar("Admin dashboard", APP.user ? APP.user.name : "Administrator", {
+  appbar("Reports", "Daily · range · monthly", {
     right: `<button class="back" onclick="logout()" title="Sign out"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4"/><path d="M16 17l5-5-5-5M21 12H9"/></svg></button>`,
   });
   const { from, to } = dashRange();
@@ -767,10 +856,10 @@ function renderMore() {
   const route = mi('<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><path d="M12 21s-7-6.3-7-11a7 7 0 0 1 14 0c0 4.7-7 11-7 11z"/><circle cx="12" cy="10" r="2.4"/></svg>', "var(--primary-t)", "var(--primary)", "Patrol route", "Sequence &amp; department mapping", "gotoSub('route')");
   const recip = mi('<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><circle cx="12" cy="12" r="3"/><path d="M12 2v3M12 19v3M2 12h3M19 12h3M5 5l2 2M17 17l2 2M5 19l2-2M17 7l2-2"/></svg>', "var(--amber-t)", "var(--amber)", "Report recipient", "Manager email &amp; daily time", "gotoSub('settings')");
   const signout = mi('<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4"/><path d="M16 17l5-5-5-5M21 12H9"/></svg>', "var(--red-t)", "var(--red)", "Sign out", APP.user ? "Signed in as " + esc(APP.user.username) : "End session", "logout()");
+  const who = mi('<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><circle cx="12" cy="8" r="4"/><path d="M4 21c0-4 4-6 8-6s8 2 8 6"/></svg>', "var(--primary-t)", "var(--primary)", "On this device", APP.shift ? "Patrol in progress: " + esc(gname(APP.shift.guard)) : "No patrol in progress", "void(0)");
   $("#body").innerHTML = `
     <div class="card">
-      ${qr}
-      ${admin ? route + recip : ""}
+      ${admin ? qr + route + recip : who}
       ${signout}
     </div>
     <div class="card" style="text-align:center;color:var(--faint);font-size:12px">
