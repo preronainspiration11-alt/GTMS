@@ -30,6 +30,11 @@ async function emailShiftReport(id, { baseUrl = "", kind = "manual" } = {}) {
 
 // Every minute: at the configured time, email yesterday's completed patrols once.
 async function dailyTick(baseUrl = "") {
+  // Auto-close patrols left open for more than 18 hours (abandoned/not ended),
+  // so they still generate a report and don't linger as "active".
+  await q("UPDATE shifts SET status='ended', ended_at=$1 WHERE status='active' AND started_at < $2",
+    [Date.now(), Date.now() - 18 * 3600 * 1000]);
+
   const time = await getSetting("report_time", "07:00");
   const now = new Date();
   const hhmm = `${String(now.getHours()).padStart(2, "0")}:${String(now.getMinutes()).padStart(2, "0")}`;

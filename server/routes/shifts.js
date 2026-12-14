@@ -47,7 +47,8 @@ router.post("/", async (req, res, next) => {
   try {
     const { guardName, guardId, faceImg } = req.body || {};
     if (!guardName || !guardName.trim()) return res.status(400).json({ error: "guardName is required" });
-    await q("UPDATE shifts SET status='ended', ended_at=$1 WHERE status='active'", [Date.now()]);
+    // Multiple guards may patrol at once — each device tracks its own patrol, so
+    // we do NOT end other active patrols here.
     const { rows } = await q(
       "INSERT INTO shifts (guard_name, guard_id, face_img, started_at, status) VALUES ($1,$2,$3,$4,'active') RETURNING id",
       [guardName.trim(), (guardId || "").trim() || null, saveDataUrl(faceImg), Date.now()]

@@ -5,6 +5,13 @@ function getToken() { try { return localStorage.getItem("gtms_token"); } catch (
 function setToken(t) { try { localStorage.setItem("gtms_token", t); } catch (e) { APP._tok = t; } }
 function clearToken() { try { localStorage.removeItem("gtms_token"); } catch (e) {} APP._tok = null; }
 
+/* ---------- this device's own active patrol ---------- */
+/* Patrols are tracked per device so each phone shows only the patrol it started,
+   never another guard's unfinished one. */
+function getActiveId() { try { return localStorage.getItem("gtms_active_shift"); } catch (e) { return APP._activeId || null; } }
+function setActiveId(id) { try { localStorage.setItem("gtms_active_shift", id); } catch (e) { APP._activeId = id; } }
+function clearActiveId() { try { localStorage.removeItem("gtms_active_shift"); } catch (e) {} APP._activeId = null; }
+
 /* ---------- API client ---------- */
 async function api(path, opts = {}) {
   const tok = getToken();
@@ -24,14 +31,22 @@ let ROUTE = [], DEPARTMENTS = [], CATEGORIES = [];
 const APP = {
   settings: {}, shift: null, shifts: [], observations: [],
   reportData: null, tab: "home", moreSub: null,
-  role: null, user: null, dash: { mode: "daily", date: "", month: "" }, _dashList: [],
+  role: null, user: null, dash: { mode: "daily", date: "", month: "", from: "", to: "" }, _dashList: [],
 };
 
 async function loadConfig() {
   const c = await api("/config");
   ROUTE = c.checkpoints; DEPARTMENTS = c.departments; CATEGORIES = c.categories; APP.settings = c.settings;
 }
-const loadActive  = async () => { APP.shift = await api("/shifts/active"); };
+const loadActive  = async () => {
+  const id = getActiveId();
+  if (!id) { APP.shift = null; return; }
+  try {
+    const s = await api(`/shifts/${id}`);
+    if (!s || s.status === "ended") { clearActiveId(); APP.shift = null; }
+    else APP.shift = s;
+  } catch (e) { clearActiveId(); APP.shift = null; }
+};
 const loadShifts  = async () => { APP.shifts = await api("/shifts"); };
 const loadObs     = async () => { APP.observations = await api("/observations"); };
 
@@ -123,6 +138,8 @@ function showApp() {
   const now = new Date();
   APP.dash.date = now.toISOString().slice(0, 10);
   APP.dash.month = now.toISOString().slice(0, 7);
+  APP.dash.to = now.toISOString().slice(0, 10);
+  APP.dash.from = new Date(now.getTime() - 6 * 864e5).toISOString().slice(0, 10);
   APP.tab = APP.role === "admin" ? "dashboard" : "home";
   APP.moreSub = null; APP.reportData = null;
   renderTabbar(); render();
@@ -237,7 +254,7 @@ function startFlow() {
       <div class="field"><label class="fld">Guard name</label><input id="gn" placeholder="e.g. R. Sharma"></div>
       <div class="field"><label class="fld">Guard ID</label><input id="gid" placeholder="e.g. SG-114"></div>
       <label class="fld">Face verification <span class="faint">— prevents proxy attendance</span></label>
-      <div class="cam" id="fcam"><video id="fvid" playsinline muted></video><div class="ret"></div><div class="hint">Center your face in the frame</div></div>
+      <div class="cam" id="fcam"><video id="fvid" playsinline autoplay muted></video><div class="ret"></div><div class="hint">Center your face in the frame</div></div>
       <div class="row" style="margin-top:8px;justify-content:flex-end"><button class="btn ghost sm" id="fflip"><svg viewBox="0 0 24 24" width="15" fill="none" stroke="currentColor" stroke-width="2"><path d="M3 7h13l-2-2M3 7l2 2M21 17H8l2 2M21 17l-2-2"/></svg>Flip camera</button></div>
       <div id="ftag" style="margin-top:6px"></div>
       <div style="margin-top:14px;display:flex;gap:10px">
@@ -258,6 +275,7 @@ function startFlow() {
     busy(e.target, true);
     try {
       APP.shift = await api("/shifts", { method: "POST", body: JSON.stringify({ guardName: n, guardId: gid, faceImg: img }) });
+      setActiveId(APP.shift.id);
       closeSheet(); toast("Guard verified", "Patrol started for " + n, "g"); setTab("patrol");
     } catch (err) { busy(e.target, false); toast("Could not start", err.message, "r"); }
   };
@@ -419,7 +437,7 @@ function endPatrol(early) {
     busy(btn, true);
     try {
       await api(`/shifts/${s.id}/end`, { method: "POST", body: JSON.stringify({ early: !!early }) });
-      const id = s.id; APP.shift = null; closeSheet();
+      const id = s.id; APP.shift = null; clearActiveId(); closeSheet();
       await loadShifts();
       toast("Patrol closed", "Report scheduled to " + APP.settings.managerEmail + " at " + APP.settings.reportTime, "g");
       openReport(id);
@@ -627,6 +645,11 @@ function dashRange() {
     const from = new Date(APP.dash.date + "T00:00:00").getTime();
     return { from, to: from + 864e5 };
   }
+  if (APP.dash.mode === "range") {
+    const from = new Date(APP.dash.from + "T00:00:00").getTime();
+    const to = new Date(APP.dash.to + "T00:00:00").getTime() + 864e5; // include the end day
+    return { from, to };
+  }
   const [y, m] = APP.dash.month.split("-").map(Number);
   return { from: new Date(y, m - 1, 1).getTime(), to: new Date(y, m, 1).getTime() };
 }
@@ -643,16 +666,21 @@ async function renderDashboard() {
   const avg = list.length ? Math.round(list.reduce((a, s) => a + s.scannedCount / ROUTE.length, 0) / list.length * 100) : 0;
   const heading = APP.dash.mode === "daily"
     ? "Patrols on " + fmtDate(new Date(from))
+    : APP.dash.mode === "range"
+    ? "Patrols " + fmtDate(new Date(from)) + " – " + fmtDate(new Date(to - 864e5))
     : "Patrols in " + new Date(from).toLocaleDateString(undefined, { month: "long", year: "numeric" });
 
   $("#body").innerHTML = `
     <div class="row" style="gap:8px;margin:4px 0 12px">
-      <button class="btn ${APP.dash.mode === "daily" ? "primary" : "line"} sm" style="flex:1" onclick="setDash('daily')">Daily report</button>
-      <button class="btn ${APP.dash.mode === "monthly" ? "primary" : "line"} sm" style="flex:1" onclick="setDash('monthly')">Monthly report</button>
+      <button class="btn ${APP.dash.mode === "daily" ? "primary" : "line"} sm" style="flex:1" onclick="setDash('daily')">Daily</button>
+      <button class="btn ${APP.dash.mode === "range" ? "primary" : "line"} sm" style="flex:1" onclick="setDash('range')">Date range</button>
+      <button class="btn ${APP.dash.mode === "monthly" ? "primary" : "line"} sm" style="flex:1" onclick="setDash('monthly')">Monthly</button>
     </div>
     <div class="card tight" style="margin-bottom:12px">
       ${APP.dash.mode === "daily"
         ? `<label class="fld">Select date</label><input type="date" id="dfDate" value="${APP.dash.date}">`
+        : APP.dash.mode === "range"
+        ? `<div class="row" style="gap:10px"><div style="flex:1"><label class="fld">From</label><input type="date" id="dfFrom" value="${APP.dash.from}" max="${APP.dash.to}"></div><div style="flex:1"><label class="fld">To</label><input type="date" id="dfTo" value="${APP.dash.to}"></div></div>`
         : `<label class="fld">Select month</label><input type="month" id="dfMonth" value="${APP.dash.month}">`}
     </div>
     <div class="row" style="gap:10px;margin-bottom:4px">
@@ -660,7 +688,7 @@ async function renderDashboard() {
       <div class="card tight" style="flex:1;margin:0"><div class="stat"><span class="n r">${totalObs}</span><span class="l">Observations</span></div></div>
       <div class="card tight" style="flex:1;margin:0"><div class="stat"><span class="n">${avg}%</span><span class="l">Avg coverage</span></div></div>
     </div>
-    ${list.length ? `<button class="btn line block" style="margin:12px 0 4px" onclick="exportDashboardExcel()"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" style="width:16px;height:16px"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><path d="M14 2v6h6M9 13l3 3M12 13l-3 3"/></svg>Export list to Excel</button>` : ""}
+    ${list.length ? `<button class="btn line block" id="dashExport" style="margin:12px 0 4px" onclick="exportDashboardExcel(this)"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" style="width:16px;height:16px"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><path d="M14 2v6h6M9 13l3 3M12 13l-3 3"/></svg>Export full report (Excel)</button>` : ""}
     <div class="sec-title">${heading}</div>
     ${list.length ? list.map((s) => { const missed = ROUTE.length - s.scannedCount; return `
       <div class="card tight" onclick="openReport(${s.id})">
@@ -673,21 +701,58 @@ async function renderDashboard() {
     <div style="height:8px"></div>`;
   if ($("#dfDate")) $("#dfDate").onchange = (e) => { APP.dash.date = e.target.value; renderDashboard(); };
   if ($("#dfMonth")) $("#dfMonth").onchange = (e) => { APP.dash.month = e.target.value; renderDashboard(); };
+  if ($("#dfFrom")) $("#dfFrom").onchange = (e) => { APP.dash.from = e.target.value; if (APP.dash.from > APP.dash.to) APP.dash.to = APP.dash.from; renderDashboard(); };
+  if ($("#dfTo")) $("#dfTo").onchange = (e) => { APP.dash.to = e.target.value; if (APP.dash.to < APP.dash.from) APP.dash.from = APP.dash.to; renderDashboard(); };
   scrollTop();
 }
-function exportDashboardExcel() {
+// Comprehensive export for the selected period: a workbook with a Summary sheet,
+// an area-wise Checkpoints sheet (every patrol × every checkpoint with timestamps),
+// and an Observations sheet with full details. Photographs are in each patrol's
+// "Full report with photos (PDF)".
+async function exportDashboardExcel(btn) {
   if (!window.XLSX) { toast("Excel library not loaded", "Check your connection", "r"); return; }
   const list = APP._dashList || [];
-  const rows = [["Date", "Guard", "Start", "End", "Covered", "Not covered", "Observations"]].concat(
-    list.map((s) => [fmtDate(new Date(s.startedAt)), s.guard, fmtHM(new Date(s.startedAt)), s.endedAt ? fmtHM(new Date(s.endedAt)) : "", `${s.scannedCount}/${ROUTE.length}`, ROUTE.length - s.scannedCount, s.obsCount])
+  if (!list.length) { toast("Nothing to export", "No patrols in this period", "r"); return; }
+  busy(btn, true); toast("Preparing report", "Gathering patrol details…", "b");
+
+  // pull full detail for every patrol in the period
+  const details = [];
+  for (const s of list) { try { details.push(await api(`/shifts/${s.id}`)); } catch (e) { /* skip */ } }
+
+  const dur = (s) => (s.endedAt ? Math.max(1, Math.round((s.endedAt - s.startedAt) / 60000)) : "");
+
+  const summary = [["Date", "Guard name", "Guard ID", "Start", "End", "Duration (min)", "Covered", "Not covered", "Observations"]].concat(
+    details.map((s) => [fmtDate(new Date(s.startedAt)), gname(s.guard), s.guardId || "", fmtHM(new Date(s.startedAt)),
+      s.endedAt ? fmtHM(new Date(s.endedAt)) : "", dur(s), `${s.scans.length}/${ROUTE.length}`, ROUTE.length - s.scans.length, s.observations.length])
   );
+
+  const cps = [["Date", "Guard name", "Guard ID", "#", "Area / Location", "Code", "Department", "Patrolled date", "Patrolled time", "Status"]];
+  details.forEach((s) => {
+    const scanned = new Map(s.scans.map((x) => [x.code, x.ts]));
+    ROUTE.forEach((c) => {
+      const ts = scanned.get(c.code);
+      cps.push([fmtDate(new Date(s.startedAt)), gname(s.guard), s.guardId || "", c.seq, c.name, c.code, c.dept,
+        ts ? fmtDate(new Date(ts)) : "", ts ? fmtTime(new Date(ts)) : "", ts ? "Scanned" : "Missed"]);
+    });
+  });
+
+  const obs = [["Date", "Guard name", "Guard ID", "Location", "Category", "Department", "Remarks", "Status", "Logged date", "Logged time", "Photo captured"]];
+  details.forEach((s) => s.observations.forEach((o) => obs.push([
+    fmtDate(new Date(s.startedAt)), gname(s.guard), s.guardId || "", cp(o.checkpoint)?.name || o.checkpoint,
+    o.category, o.dept, o.remarks, o.status, fmtDate(new Date(o.ts)), fmtTime(new Date(o.ts)), o.photo ? "Yes" : "No"])));
+
   const wb = XLSX.utils.book_new();
-  const sh = XLSX.utils.aoa_to_sheet(rows);
-  sh["!cols"] = [{ wch: 14 }, { wch: 24 }, { wch: 8 }, { wch: 8 }, { wch: 10 }, { wch: 12 }, { wch: 12 }];
-  XLSX.utils.book_append_sheet(wb, sh, APP.dash.mode === "daily" ? "Daily" : "Monthly");
-  const label = APP.dash.mode === "daily" ? APP.dash.date : APP.dash.month;
-  XLSX.writeFile(wb, `GTMS-Patrols-${label}.xlsx`);
-  toast("Excel exported", `GTMS-Patrols-${label}.xlsx`, "g");
+  const s1 = XLSX.utils.aoa_to_sheet(summary); s1["!cols"] = [{ wch: 14 }, { wch: 22 }, { wch: 12 }, { wch: 8 }, { wch: 8 }, { wch: 13 }, { wch: 10 }, { wch: 12 }, { wch: 12 }];
+  const s2 = XLSX.utils.aoa_to_sheet(cps); s2["!cols"] = [{ wch: 14 }, { wch: 22 }, { wch: 12 }, { wch: 4 }, { wch: 32 }, { wch: 8 }, { wch: 22 }, { wch: 14 }, { wch: 12 }, { wch: 10 }];
+  const s3 = XLSX.utils.aoa_to_sheet(obs); s3["!cols"] = [{ wch: 14 }, { wch: 22 }, { wch: 12 }, { wch: 28 }, { wch: 22 }, { wch: 20 }, { wch: 46 }, { wch: 12 }, { wch: 14 }, { wch: 12 }, { wch: 13 }];
+  XLSX.utils.book_append_sheet(wb, s1, "Summary");
+  XLSX.utils.book_append_sheet(wb, s2, "Checkpoints");
+  XLSX.utils.book_append_sheet(wb, s3, "Observations");
+
+  const label = APP.dash.mode === "daily" ? APP.dash.date : APP.dash.mode === "range" ? `${APP.dash.from}_to_${APP.dash.to}` : APP.dash.month;
+  XLSX.writeFile(wb, `GTMS-Report-${label}.xlsx`);
+  busy(btn, false);
+  toast("Report exported", `GTMS-Report-${label}.xlsx`, "g");
 }
 
 /* ---------- MORE ---------- */
