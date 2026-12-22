@@ -21,7 +21,7 @@ function imgSrc(photo, baseUrl) {
 
 // ---- email fragment (kept compact for mail clients) ----
 function buildReport(shift, baseUrl = "") {
-  const scanned = new Map(shift.scans.map((s) => [s.code, s.ts]));
+  const scanned = new Map(shift.scans.map((s) => [s.code, s]));
   const missed = ROUTE.filter((c) => !scanned.has(c.code));
   const obs = shift.observations || [];
   const dur = shift.endedAt ? Math.max(1, Math.round((shift.endedAt - shift.startedAt) / 60000)) : 0;
@@ -78,10 +78,11 @@ function buildReport(shift, baseUrl = "") {
         </td>
       </tr></table>
       ${missed.length ? `<p style="font-size:14px"><b style="color:#d9891c">Not covered:</b> ${esc(missed.map((m) => m.name).join(", "))}.</p>` : ""}
+      ${(shift.guards && shift.guards.length > 1) ? `<p style="font-size:14px"><b>Guards on this patrol:</b> ${shift.guards.map((g) => esc(g.name) + (g.id ? " (" + esc(g.id) + ")" : "")).join(", ")}.</p>` : ""}
       <h3 style="font-size:14px;margin:18px 0 6px">Area-wise checkpoint log</h3>
       <table style="width:100%;border-collapse:collapse;font-size:13px">
         <thead><tr style="text-align:left;color:#64748b;border-bottom:1px solid #e2e8f0">
-          <th style="padding:6px 8px">#</th><th style="padding:6px 8px">Area / Location</th><th style="padding:6px 8px">Department</th><th style="padding:6px 8px">Patrolled at</th><th style="padding:6px 8px">Status</th></tr></thead>
+          <th style="padding:6px 8px">#</th><th style="padding:6px 8px">Area / Location</th><th style="padding:6px 8px">Department</th><th style="padding:6px 8px">Patrolled at</th><th style="padding:6px 8px">By</th><th style="padding:6px 8px">Status</th></tr></thead>
         <tbody>${rows}</tbody>
       </table>
       <h3 style="font-size:14px;margin:18px 0 6px">Observations forwarded</h3>
@@ -111,7 +112,7 @@ function buildReport(shift, baseUrl = "") {
 
 // ---- full standalone printable page (guard photo + observation photos) ----
 function buildReportPage(shift, baseUrl = "") {
-  const scanned = new Map(shift.scans.map((s) => [s.code, s.ts]));
+  const scanned = new Map(shift.scans.map((s) => [s.code, s]));
   const missed = ROUTE.filter((c) => !scanned.has(c.code));
   const obs = shift.observations || [];
   const dur = shift.endedAt ? Math.max(1, Math.round((shift.endedAt - shift.startedAt) / 60000)) : 0;
@@ -183,8 +184,9 @@ function buildReportPage(shift, baseUrl = "") {
         <div class="stat"><div class="n r">${obs.length}</div><div class="l">Observations</div></div>
       </div>
       ${missed.length ? `<p><b class="a">Not covered:</b> ${esc(missed.map((m) => m.name).join(", "))}.</p>` : ""}
+      ${(shift.guards && shift.guards.length > 1) ? `<h3>Guards on this patrol (${shift.guards.length})</h3><div style="display:flex;gap:16px;flex-wrap:wrap;margin-bottom:4px">${shift.guards.map((g) => `<div style="display:flex;gap:8px;align-items:center">${imgSrc(g.faceImg, baseUrl) ? `<img src="${imgSrc(g.faceImg, baseUrl)}" width="40" height="40" style="border-radius:9px;object-fit:cover">` : ""}<div><div style="font-weight:600;font-size:13px">${esc(g.name)}</div><div class="muted" style="font-size:12px">ID ${esc(g.id) || "\u2014"} · joined ${fmtTime(g.joinedAt)}</div></div></div>`).join("")}</div>` : ""}
       <h3>Area-wise patrolling log</h3>
-      <table><thead><tr><th>#</th><th>Area / Location</th><th>Department</th><th>Date</th><th>Time</th><th>Status</th></tr></thead>
+      <table><thead><tr><th>#</th><th>Area / Location</th><th>Department</th><th>Date</th><th>Time</th><th>By</th><th>Status</th></tr></thead>
       <tbody>${cpRows}</tbody></table>
       <h3>Observations &amp; photographs (${obs.length})</h3>
       ${obsCards}

@@ -12,6 +12,12 @@ function getActiveId() { try { return localStorage.getItem("gtms_active_shift");
 function setActiveId(id) { try { localStorage.setItem("gtms_active_shift", id); } catch (e) { APP._activeId = id; } }
 function clearActiveId() { try { localStorage.removeItem("gtms_active_shift"); } catch (e) {} APP._activeId = null; }
 
+/* ---------- current operator (who is scanning now) — kept so hand-off tags
+   each checkpoint with whoever actually scanned it. ---------- */
+function getOperator() { try { return JSON.parse(localStorage.getItem("gtms_operator") || "null"); } catch (e) { return APP._op || null; } }
+function setOperator(op) { APP.operator = op; try { localStorage.setItem("gtms_operator", JSON.stringify(op)); } catch (e) { APP._op = op; } }
+function clearOperator() { APP.operator = null; try { localStorage.removeItem("gtms_operator"); } catch (e) {} APP._op = null; }
+
 /* ---------- API client ---------- */
 async function api(path, opts = {}) {
   const tok = getToken();
@@ -31,7 +37,7 @@ let ROUTE = [], DEPARTMENTS = [], CATEGORIES = [];
 const APP = {
   settings: {}, shift: null, shifts: [], observations: [],
   reportData: null, tab: "home", moreSub: null,
-  role: null, user: null, dash: { mode: "daily", date: "", month: "", from: "", to: "" }, _dashList: [],
+  role: null, user: null, operator: null, dash: { mode: "daily", date: "", month: "", from: "", to: "" }, _dashList: [],
 };
 
 async function loadConfig() {
@@ -262,9 +268,32 @@ const statusChip = (s) => s === "Resolved" ? `<span class="chip g">Resolved</spa
 const empty = (m) => `<div class="empty"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6"><circle cx="12" cy="12" r="9"/><path d="M9 12h6"/></svg><div>${esc(m)}</div></div>`;
 
 /* ---------- START PATROL (face verify, req 3) ---------- */
-function startFlow() {
-  sheet(`<div class="sh"><h2>Verify guard on duty</h2><button class="x" onclick="closeSheet()">✕</button></div>
+function resumePatrol(id) { startFlow(id); }
+// Start screen: offer to resume an in-progress patrol (hand-off) or start fresh.
+async function renderPatrolStart() {
+  appbar("Patrol", "Not started");
+  $("#body").innerHTML = `<div class="card">${empty("Checking for patrols…")}</div>`;
+  let active = [];
+  try { active = await api("/shifts?status=active"); } catch (e) {}
+  const startToday = new Date(); startToday.setHours(0, 0, 0, 0);
+  const resumable = (active || []).filter((s) => s.startedAt >= startToday.getTime() && s.scannedCount < ROUTE.length);
+  $("#body").innerHTML = `
+    ${resumable.length ? `<div class="sec-title">Resume a patrol in progress</div>
+      ${resumable.map((s) => `<div class="card tight" onclick="resumePatrol(${s.id})">
+        <div class="row">
+          <div class="ring" style="width:48px;height:48px;flex:none">${ringSvg(s.scannedCount, ROUTE.length, false)}<div class="mid"><div style="font-family:var(--disp);font-weight:700;font-size:13px">${s.scannedCount}</div></div></div>
+          <div class="li-body"><div class="li-t">${esc(gname(s.guard))} <span class="chip g" style="margin-left:4px">live</span></div><div class="li-s">Started ${fmtHM(new Date(s.startedAt))} · ${s.scannedCount}/${ROUTE.length} done · ${ROUTE.length - s.scannedCount} left</div></div>
+          <span class="chip">Resume →</span>
+        </div></div>`).join("")}
+      <div class="sec-title">Or start fresh</div>` : `<div class="card">${empty("No patrol in progress.")}</div>`}
+    <button class="btn primary block" onclick="startFlow()"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" style="width:18px;height:18px;margin-right:4px"><path d="M20 6 9 17l-5-5"/></svg>Verify &amp; start new patrol</button>`;
+  scrollTop();
+}
+function startFlow(resumeId) {
+  const resuming = !!resumeId;
+  sheet(`<div class="sh"><h2>${resuming ? "Join this patrol" : "Verify guard on duty"}</h2><button class="x" onclick="closeSheet()">✕</button></div>
     <div class="sb">
+      ${resuming ? `<p class="muted" style="margin-top:0">You're taking over an in-progress patrol. Your scans from here are logged under your name.</p>` : ""}
       <div class="field"><label class="fld">Guard name</label><input id="gn" placeholder="e.g. R. Sharma"></div>
       <div class="field"><label class="fld">Guard ID</label><input id="gid" placeholder="e.g. SG-114"></div>
       <label class="fld">Face verification <span class="faint">— prevents proxy attendance</span></label>
@@ -273,7 +302,7 @@ function startFlow() {
       <div id="ftag" style="margin-top:6px"></div>
       <div style="margin-top:14px;display:flex;gap:10px">
         <button class="btn line" style="flex:1" id="fcap" disabled>Capture face</button>
-        <button class="btn primary" style="flex:1;display:none" id="fstart">Start patrol</button>
+        <button class="btn primary" style="flex:1;display:none" id="fstart">${resuming ? "Join patrol" : "Start patrol"}</button>
       </div>
     </div>`);
   const v = $("#fvid"); let img = null; faceFacing = "user";
@@ -288,10 +317,16 @@ function startFlow() {
     if (!img) { toast("Photo required", "Capture the guard's face first", "r"); return; }
     busy(e.target, true);
     try {
-      APP.shift = await api("/shifts", { method: "POST", body: JSON.stringify({ guardName: n, guardId: gid, faceImg: img }) });
+      const body = JSON.stringify({ guardName: n, guardId: gid, faceImg: img });
+      APP.shift = resuming
+        ? await api(`/shifts/${resumeId}/resume`, { method: "POST", body })
+        : await api("/shifts", { method: "POST", body });
       setActiveId(APP.shift.id);
-      closeSheet(); toast("Guard verified", "Patrol started for " + n, "g"); setTab("patrol");
-    } catch (err) { busy(e.target, false); toast("Could not start", err.message, "r"); }
+      setOperator({ name: n, id: gid });
+      closeSheet();
+      toast(resuming ? "Joined patrol" : "Guard verified", (resuming ? "Continuing as " : "Patrol started for ") + n, "g");
+      setTab("patrol");
+    } catch (err) { busy(e.target, false); toast(resuming ? "Could not join" : "Could not start", err.message, "r"); }
   };
 }
 function manualFace(name) {
@@ -303,7 +338,7 @@ function manualFace(name) {
 function nextIdx() { if (!APP.shift) return -1; const sc = new Set(APP.shift.scans.map((s) => s.code)); return ROUTE.findIndex((c) => !sc.has(c.code)); }
 function renderPatrol() {
   appbar("Active patrol", APP.shift ? `${APP.shift.scans.length} of ${ROUTE.length} scanned` : "Not started");
-  if (!APP.shift) { $("#body").innerHTML = `<div class="card">${empty("No patrol in progress.")}<button class="btn primary block" onclick="startFlow()">Verify &amp; start patrol</button></div>`; return; }
+  if (!APP.shift) { return renderPatrolStart(); }
   const s = APP.shift, scanned = new Set(s.scans.map((x) => x.code)), ni = nextIdx(), done = scanned.size, complete = ni === -1;
   $("#body").innerHTML = `
     <div class="ring-card">
@@ -390,8 +425,9 @@ function openScan() {
 function closeScanner() { stopCam(); const ov = $("#scanFull"); if (ov) ov.remove(); }
 async function onScan(code) {
   closeScanner();
-  try { APP.shift = await api(`/shifts/${APP.shift.id}/scan`, { method: "POST", body: JSON.stringify({ code }) }); }
-  catch (e) { toast("Scan failed", e.message, "r"); return; }
+  const op = APP.operator || getOperator() || {};
+  try { APP.shift = await api(`/shifts/${APP.shift.id}/scan`, { method: "POST", body: JSON.stringify({ code, guardName: op.name, guardId: op.id }) }); }
+  catch (e) { toast("Checkpoint not recorded", e.message, "r"); renderPatrol(); return; }
   renderScanSheet(code);
 }
 // Sheet shown after a scan — lists observations already logged here and lets you
@@ -451,7 +487,7 @@ function endPatrol(early) {
     busy(btn, true);
     try {
       await api(`/shifts/${s.id}/end`, { method: "POST", body: JSON.stringify({ early: !!early }) });
-      const id = s.id; APP.shift = null; clearActiveId(); closeSheet();
+      const id = s.id; APP.shift = null; clearActiveId(); clearOperator(); closeSheet();
       toast("Patrol closed", "Report sent to the Security Manager", "g");
       if (APP.role === "admin") { await loadShifts(); openReport(id); }
       else setTab("patrol");
@@ -557,9 +593,11 @@ function renderReportDetail() {
       <button class="btn amber" style="flex:1" onclick="emailReport(${s.id})"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="2" y="4" width="20" height="16" rx="2"/><path d="m22 7-10 6L2 7"/></svg>Email</button>
     </div>
     <button class="btn primary block" style="margin-bottom:14px" onclick="openFullReport(${s.id})"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><path d="M14 2v6h6M8 11h2M8 15h8M12 11h4"/></svg>Full report with photos (PDF)</button>
+    ${(s.guards && s.guards.length > 1) ? `<div class="sec-title">Guards on this patrol (${s.guards.length})</div>
+      <div class="card"><div class="row" style="flex-wrap:wrap;gap:14px">${s.guards.map((g) => `<div class="row" style="gap:8px"><img class="avatar" style="width:34px;height:34px" src="${g.faceImg || manualFace(g.name)}"><div><div class="li-t" style="font-size:13px">${esc(g.name)}</div><div class="li-s">ID ${esc(g.id || "—")} · joined ${fmtHM(new Date(g.joinedAt))}</div></div></div>`).join("")}</div></div>` : ""}
     ${missed.length ? `<div class="sec-title">Not covered</div><div class="card"><div class="row" style="flex-wrap:wrap;gap:8px">${missed.map((m) => `<span class="chip a">${esc(m.name)}</span>`).join("")}</div></div>` : ""}
     <div class="sec-title">Checkpoint log</div>
-    <div class="card">${ROUTE.map((c) => { const r = s.scans.find((x) => x.code === c.code); return `<div class="cp ${r ? "done" : ""}"><span class="idx">${c.seq}</span><span class="pin">${r ? ck : `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor"><circle cx="12" cy="12" r="4"/></svg>`}</span><div class="li-body"><div class="nm">${esc(c.name)}</div></div><span class="rt">${r ? `<span class="chip g">${fmtTime(new Date(r.ts))}</span>` : `<span class="chip a">Missed</span>`}</span></div>`; }).join("")}</div>
+    <div class="card">${ROUTE.map((c) => { const r = s.scans.find((x) => x.code === c.code); return `<div class="cp ${r ? "done" : ""}"><span class="idx">${c.seq}</span><span class="pin">${r ? ck : `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor"><circle cx="12" cy="12" r="4"/></svg>`}</span><div class="li-body"><div class="nm">${esc(c.name)}</div>${r && r.by ? `<div class="meta">by ${esc(r.by)}</div>` : ""}</div><span class="rt">${r ? `<span class="chip g">${fmtTime(new Date(r.ts))}</span>` : `<span class="chip a">Missed</span>`}</span></div>`; }).join("")}</div>
     <div class="sec-title">Observations forwarded (${obs.length})</div>
     <div class="card">${obs.length ? obs.map((o) => `<div class="listitem">${o.photo ? `<img class="thumb" src="${o.photo}">` : `<div class="thumb ph">—</div>`}<div class="li-body"><div class="li-t" style="font-size:14px">${esc(o.category)}</div><div class="li-s">${esc(cp(o.checkpoint)?.name)} → ${esc(o.dept)}</div></div>${statusChip(o.status)}</div>`).join("") : empty("No observations this patrol.")}</div>`;
   scrollTop();
@@ -568,7 +606,7 @@ function exportReportExcel() {
   const s = APP.reportData;
   if (!s) { toast("Open a report first", null, "r"); return; }
   if (!window.XLSX) { toast("Excel library not loaded", "Check your connection and retry", "r"); return; }
-  const scanned = new Map(s.scans.map((x) => [x.code, x.ts]));
+  const scanned = new Map(s.scans.map((x) => [x.code, x]));
   const dur = s.endedAt ? Math.max(1, Math.round((s.endedAt - s.startedAt) / 60000)) : 0;
 
   const summary = [
@@ -585,10 +623,10 @@ function exportReportExcel() {
     ["Observations", s.observations.length],
     ["Report recipient", APP.settings.managerEmail || ""],
   ];
-  const cpRows = [["#", "Area / Location", "Code", "Department", "Patrolled date", "Patrolled time", "Status"]].concat(
+  const cpRows = [["#", "Area / Location", "Code", "Department", "Patrolled date", "Patrolled time", "Scanned by", "Status"]].concat(
     ROUTE.map((c) => {
-      const ts = scanned.get(c.code);
-      return [c.seq, c.name, c.code, c.dept, ts ? fmtDate(new Date(ts)) : "", ts ? fmtTime(new Date(ts)) : "", ts ? "Scanned" : "Missed"];
+      const r = scanned.get(c.code); const ts = r && r.ts;
+      return [c.seq, c.name, c.code, c.dept, ts ? fmtDate(new Date(ts)) : "", ts ? fmtTime(new Date(ts)) : "", r ? (r.by || "") : "", ts ? "Scanned" : "Missed"];
     })
   );
   const obsRows = [["#", "Location", "Category", "Department", "Remarks", "Status", "Logged date", "Logged time", "Photo captured"]].concat(
@@ -597,7 +635,7 @@ function exportReportExcel() {
 
   const wb = XLSX.utils.book_new();
   const sh1 = XLSX.utils.aoa_to_sheet(summary); sh1["!cols"] = [{ wch: 22 }, { wch: 40 }];
-  const sh2 = XLSX.utils.aoa_to_sheet(cpRows); sh2["!cols"] = [{ wch: 4 }, { wch: 34 }, { wch: 8 }, { wch: 22 }, { wch: 16 }, { wch: 14 }, { wch: 10 }];
+  const sh2 = XLSX.utils.aoa_to_sheet(cpRows); sh2["!cols"] = [{ wch: 4 }, { wch: 34 }, { wch: 8 }, { wch: 22 }, { wch: 16 }, { wch: 14 }, { wch: 20 }, { wch: 10 }];
   const sh3 = XLSX.utils.aoa_to_sheet(obsRows); sh3["!cols"] = [{ wch: 4 }, { wch: 30 }, { wch: 22 }, { wch: 20 }, { wch: 46 }, { wch: 12 }, { wch: 16 }, { wch: 14 }, { wch: 14 }];
   XLSX.utils.book_append_sheet(wb, sh1, "Summary");
   XLSX.utils.book_append_sheet(wb, sh2, "Checkpoints");
@@ -815,13 +853,13 @@ async function exportDashboardExcel(btn) {
       s.endedAt ? fmtHM(new Date(s.endedAt)) : "", dur(s), `${s.scans.length}/${ROUTE.length}`, ROUTE.length - s.scans.length, s.observations.length])
   );
 
-  const cps = [["Date", "Guard name", "Guard ID", "#", "Area / Location", "Code", "Department", "Patrolled date", "Patrolled time", "Status"]];
+  const cps = [["Date", "Guard name", "Guard ID", "#", "Area / Location", "Code", "Department", "Patrolled date", "Patrolled time", "Scanned by", "Status"]];
   details.forEach((s) => {
-    const scanned = new Map(s.scans.map((x) => [x.code, x.ts]));
+    const scanned = new Map(s.scans.map((x) => [x.code, x]));
     ROUTE.forEach((c) => {
-      const ts = scanned.get(c.code);
+      const r = scanned.get(c.code); const ts = r && r.ts;
       cps.push([fmtDate(new Date(s.startedAt)), gname(s.guard), s.guardId || "", c.seq, c.name, c.code, c.dept,
-        ts ? fmtDate(new Date(ts)) : "", ts ? fmtTime(new Date(ts)) : "", ts ? "Scanned" : "Missed"]);
+        ts ? fmtDate(new Date(ts)) : "", ts ? fmtTime(new Date(ts)) : "", r ? (r.by || "") : "", ts ? "Scanned" : "Missed"]);
     });
   });
 
@@ -832,7 +870,7 @@ async function exportDashboardExcel(btn) {
 
   const wb = XLSX.utils.book_new();
   const s1 = XLSX.utils.aoa_to_sheet(summary); s1["!cols"] = [{ wch: 14 }, { wch: 22 }, { wch: 12 }, { wch: 8 }, { wch: 8 }, { wch: 13 }, { wch: 10 }, { wch: 12 }, { wch: 12 }];
-  const s2 = XLSX.utils.aoa_to_sheet(cps); s2["!cols"] = [{ wch: 14 }, { wch: 22 }, { wch: 12 }, { wch: 4 }, { wch: 32 }, { wch: 8 }, { wch: 22 }, { wch: 14 }, { wch: 12 }, { wch: 10 }];
+  const s2 = XLSX.utils.aoa_to_sheet(cps); s2["!cols"] = [{ wch: 14 }, { wch: 22 }, { wch: 12 }, { wch: 4 }, { wch: 32 }, { wch: 8 }, { wch: 22 }, { wch: 14 }, { wch: 12 }, { wch: 20 }, { wch: 10 }];
   const s3 = XLSX.utils.aoa_to_sheet(obs); s3["!cols"] = [{ wch: 14 }, { wch: 22 }, { wch: 12 }, { wch: 28 }, { wch: 22 }, { wch: 20 }, { wch: 46 }, { wch: 12 }, { wch: 14 }, { wch: 12 }, { wch: 13 }];
   XLSX.utils.book_append_sheet(wb, s1, "Summary");
   XLSX.utils.book_append_sheet(wb, s2, "Checkpoints");

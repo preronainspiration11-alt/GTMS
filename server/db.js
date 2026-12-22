@@ -51,6 +51,14 @@ async function init() {
 
   // migration: separate guard ID column (added in v1.3)
   await q("ALTER TABLE shifts ADD COLUMN IF NOT EXISTS guard_id TEXT");
+  // v1.6: per-scan attribution (who scanned) + patrol hand-off participants
+  await q("ALTER TABLE scans ADD COLUMN IF NOT EXISTS guard_name TEXT");
+  await q("ALTER TABLE scans ADD COLUMN IF NOT EXISTS guard_id TEXT");
+  await q(`CREATE TABLE IF NOT EXISTS patrol_guards (
+    id BIGSERIAL PRIMARY KEY,
+    shift_id BIGINT NOT NULL REFERENCES shifts(id) ON DELETE CASCADE,
+    guard_name TEXT NOT NULL, guard_id TEXT, face_img TEXT, joined_at BIGINT NOT NULL
+  )`);
 
   // reference data
   // Sync the checkpoint list to the current route: add new areas (e.g. the
@@ -69,6 +77,8 @@ async function init() {
     await setSetting("manager_email", process.env.DEFAULT_MANAGER_EMAIL || "security.manager@company.com");
   if ((await getSetting("report_time")) === null)
     await setSetting("report_time", process.env.DEFAULT_REPORT_TIME || "07:00");
+  if ((await getSetting("max_scans_per_day")) === null)
+    await setSetting("max_scans_per_day", process.env.MAX_SCANS_PER_DAY || "2");
 
   // default users (change these!)
   const uc = await q("SELECT COUNT(*) n FROM users");

@@ -1,6 +1,6 @@
 {
   "name": "gtms",
-  "version": "1.5.0",
+  "version": "1.6.0",
   "description": "Guard Tour Management System — patrol tracking, QR checkpoints, face verification, observation routing, role-based login and automated daily email reports. Postgres/Supabase storage.",
   "type": "commonjs",
   "main": "server/index.js",
